@@ -22,6 +22,12 @@
 .PARAMETER GlobalPackages
     nuget global packages folder. Default: whatever `dotnet nuget locals global-packages --list` says.
 
+.PARAMETER TinyVersion
+    Version of Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny to extract. Default: 1.0.1 (latest on nuget.org).
+
+.PARAMETER ClsVersion
+    Version of Sdcb.SimdPaddleOCR.Models.TextLineOrientation to extract. Default: 1.0.0.
+
 .EXAMPLE
     powershell -File tools\scripts\extract_ocr_models.ps1
 
@@ -30,7 +36,9 @@
 #>
 param(
     [string]$Destination,
-    [string]$GlobalPackages
+    [string]$GlobalPackages,
+    [string]$TinyVersion = '1.0.1',
+    [string]$ClsVersion = '1.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,19 +65,20 @@ New-Item -ItemType Directory -Force -Path $Destination | Out-Null
 function Export-ModelResources {
     param(
         [Parameter(Mandatory)] [string]$PackagePrefix,
-        [Parameter(Mandatory)] [string]$AssemblyName
+        [Parameter(Mandatory)] [string]$AssemblyName,
+        [Parameter(Mandatory)] [string]$Version
     )
 
-    $dll = Get-ChildItem -LiteralPath $GlobalPackages -Recurse -Filter "$AssemblyName.dll" -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName.ToLowerInvariant().Contains($PackagePrefix) } |
-        Sort-Object FullName -Descending |
+    $packageRoot = Join-Path $GlobalPackages (Join-Path $PackagePrefix $Version)
+    $dll = Get-ChildItem -LiteralPath $packageRoot -Recurse -Filter "$AssemblyName.dll" -ErrorAction SilentlyContinue |
         Select-Object -First 1
 
     if (-not $dll) {
-        Write-Warning "assembly $AssemblyName.dll not found (package $PackagePrefix not restored): skipped"
+        Write-Warning "assembly $AssemblyName.dll not found (package $PackagePrefix $Version not restored): skipped"
         return
     }
 
+    Write-Host ("package {0} {1}" -f $PackagePrefix, $Version)
     $assembly = [System.Reflection.Assembly]::LoadFrom($dll.FullName)
     foreach ($name in $assembly.GetManifestResourceNames()) {
         # resource names look like Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny.det.onnx
@@ -91,8 +100,8 @@ function Export-ModelResources {
     }
 }
 
-Export-ModelResources -PackagePrefix 'sdcb.simdpaddleocr.models.chinesev6tiny' -AssemblyName 'Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny'
-Export-ModelResources -PackagePrefix 'sdcb.simdpaddleocr.models.textlineorientation' -AssemblyName 'Sdcb.SimdPaddleOCR.Models.TextLineOrientation'
+Export-ModelResources -PackagePrefix 'sdcb.simdpaddleocr.models.chinesev6tiny' -AssemblyName 'Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny' -Version $TinyVersion
+Export-ModelResources -PackagePrefix 'sdcb.simdpaddleocr.models.textlineorientation' -AssemblyName 'Sdcb.SimdPaddleOCR.Models.TextLineOrientation' -Version $ClsVersion
 
 Write-Host ''
 Write-Host 'usage:'

@@ -398,6 +398,38 @@ PlateResult? whole = reader.ReadWhole(pixels, width, height, OcrPixelFormat.Bgra
 `--direct` 对 135×46 / 175×49 的裁剪图分别 100.0% / 99.6%，稳态 4.45 / 7.45 ms。
 `--direct` 误用到整张大图不会乱出结果（形态校验 + 分数下限会拦住，返回空）。
 
+#### 营业执照：OCR + 版式字段抽取（`OnnxSharp.Ocr.BusinessLicense`）
+
+同一套 OCR 模型，外层加一层执照版式解析：先按左右栏拆行、合并「名/称」「类/型」「住/所」等拆开的标签碎片，
+再抽取字段。**兼容新旧多种执照格式**：字段走别名表（企业名称/字号名称、公司类型/企业类型、法定代表人和负责人/
+投资人/执行事务合伙人、注册资本/出资额/资金数额、成立日期/注册日期、住所/主要经营场所/经营场所、营业期限/
+经营期限、注册号/统一社会信用代码、实收资本），支持旧版 15 位注册号、分段经营范围（许可经营项目 / 一般经营项目）、
+一行并排多个字段（注册资本 + 实收资本）以及 `YYYY年M月D日` / `YYYY-MM-DD` / `YYYY.MM.DD` 日期写法。
+默认 OCR 参数针对整张执照调过（`DetLimitSide=1920`、`UnclipRatio=0.4`）——经营范围行距紧，
+默认 1.6 的外扩会把相邻行一起裁进识别区。字段标签允许 1 个同形误字（「经营范围」认成「经营范国」也能命中），
+18 位统一社会信用代码会按 GB 32100 校验位把 `S→5`、`O→0` 等同形字修回来。
+
+```csharp
+using OnnxSharp.Ocr.BusinessLicense;
+
+var model = PaddleOcrModel.FromFiles("det.onnx", "rec.onnx", "dict.txt", "cls.onnx");
+var recognizer = new BusinessLicenseRecognizer(model);
+
+BusinessLicenseResult license = recognizer.Recognize(pixels, width, height, OcrPixelFormat.Rgb24);
+Console.WriteLine($"{license.Name} / {license.UnifiedSocialCreditCode}");
+Console.WriteLine($"{license.Representative} / {license.Premises}");
+Console.WriteLine(license.BusinessScope);
+// 个体工商户看 Operator / CompositionForm / RegistrationDate / BusinessPremises；
+// 公司看 LegalRepresentative / RegisteredCapital / EstablishmentDate / Address。原始文本行在 license.Lines。
+```
+
+命令行：
+
+```powershell
+& $cli business-license license.jpg --det .tmp\ocr-models\det.onnx --rec .tmp\ocr-models\rec.onnx `
+     --dict .tmp\ocr-models\dict.txt --cls .tmp\ocr-models\cls.onnx --json license.json
+```
+
 ### 库用法 6：语音识别（sherpa-onnx，不在引擎里）
 
 语音**不在**本引擎范围内，原因很具体：sherpa-onnx 的 Paraformer / Zipformer 导出图里带
@@ -714,6 +746,7 @@ $cli = "tools\OnnxSharp.Cli\bin\Release\net10.0\OnnxSharp.Cli.exe"
 | `features <model.onnx> <wav> [--out feats.f32]` | wav → fbank → LFR → CMVN（Paraformer 的 `speech` 输入），参数取自模型 metadata |
 | `asr <wav> --models <dir> [--tokens f] [--json] [--out text.txt]` | 端到端语音识别（fbank → encoder → CIF → decoder → 文本），<dir> 里放 `encoder.onnx` / `decoder.onnx` / `tokens.txt` |
 | `ocr <image> --det det.onnx --rec rec.onnx --dict keys.txt [--cls cls.onnx] [--out marked.jpg]` | PaddleOCR：DB 检测 → 方向分类 → CTC 识别，给出原图坐标的文本行（可画出标注图） |
+| `business-license <image> --det det.onnx --rec rec.onnx --dict keys.txt [--cls cls.onnx]` | 营业执照识别：OCR + 版式字段抽取（名称/统一社会信用代码/住所/经营范围等），`--out` 画 OCR 框、`--json` 出结构化字段 |
 | `plate <image> --det det.onnx --rec rec.onnx --dict keys.txt [--direct \| --crop x,y,w,h]` | 车牌专用 OCR：受限字符集 + 逐位约束 + 号牌形态校验；`--direct` = 输入本身就是车牌裁剪图，跳过检测 |
 | `sam3 <image> --models <fp32 dir> --box x1,y1,x2,y2 [--box ...] [--out marked.jpg]` | SAM3 框提示分段：`--conf 0.3` / `--iou 0.5` 做框级 NMS / `--max-items 5` / `--format cxcywh\|xyxy\|px` |
 | `gemmbench` / `convbench` / `flopsbench` / `parbench` | 微基准：GEMM、卷积、FLOPS、并行扩展性 |
@@ -811,7 +844,7 @@ powershell -File tools\scripts\extract_ocr_models.ps1                           
 powershell -File tools\scripts\extract_ocr_models.ps1 -Destination D:\models\ocr
 ```
 
-脚本做的事很笨但可靠：`Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny`（PP-OCRv6 tiny 的 det / rec / 字典）与
+脚本做的事很笨但可靠：`Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny`（PP-OCRv6 tiny 的 det / rec / 字典，脚本默认取最新 1.0.1）与
 `Sdcb.SimdPaddleOCR.Models.TextLineOrientation`（cls）这两个包**只把 ONNX 与字典作为嵌入资源**，
 脚本用反射把资源原样 copy 出来，得到 `det.onnx` / `rec.onnx` / `dict.txt` / `cls.onnx`。
 除了 `dotnet restore` 不需要任何别的东西，也不引入 native 依赖。
@@ -821,7 +854,7 @@ powershell -File tools\scripts\extract_ocr_models.ps1 -Destination D:\models\ocr
 这两个包的传递依赖只有 `Sdcb.SimdPaddleOCR.ModelProvider`（纯托管 + 嵌入资源，**不含推理引擎、不含 native**）：
 
 ```powershell
-dotnet add package Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny --version 1.0.0
+dotnet add package Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny --version 1.0.1
 dotnet add package Sdcb.SimdPaddleOCR.Models.TextLineOrientation --version 1.0.0
 ```
 
@@ -1545,6 +1578,29 @@ whole-image DB path 825 ms, `--crop` single-box rec 3.6–5.1 ms steady state, `
 175×49 crops 100.0% / 99.6% at 4.45 / 7.45 ms. Feeding a full-size photo to `--direct` returns
 **0 plates** — the shape check and the score floor catch the misuse.
 
+**Business licences — OCR + layout extraction (`OnnxSharp.Ocr.BusinessLicense`)**
+
+The same OCR models with a layout layer on top: lines are split into left/right columns, split label fragments
+(`名`/`称`, `类`/`型`, `住`/`所`) are merged, then fields are extracted. **Both old and new licence formats
+are covered** through field aliases (企业名称/字号名称, 公司类型/企业类型, 法定代表人/负责人/投资人/执行事务合伙人,
+注册资本/出资额/资金数额, 成立日期/注册日期, 住所/主要经营场所/经营场所, 营业期限/经营期限, 注册号/统一社会信用代码,
+实收资本), old 15-digit registration numbers, split scope sections (许可/一般经营项目), multiple fields on one
+row (注册资本 + 实收资本) and `YYYY年M月D日` / `YYYY-MM-DD` / `YYYY.MM.DD` dates. Default OCR options are tuned
+for a full licence photo (`DetLimitSide=1920`, `UnclipRatio=0.4`; the tiny scope text has tight line spacing).
+Field labels tolerate one OCR substitution, and the 18-character unified social credit code is validated/repaired
+against the GB 32100 checksum (`S→5`, `O→0`, …).
+
+```csharp
+using OnnxSharp.Ocr.BusinessLicense;
+
+var recognizer = new BusinessLicenseRecognizer(model);
+BusinessLicenseResult license = recognizer.Recognize(pixels, width, height, OcrPixelFormat.Rgb24);
+Console.WriteLine($"{license.Name} / {license.UnifiedSocialCreditCode}");
+Console.WriteLine($"{license.Representative} / {license.Premises}");
+```
+
+CLI: `OnnxSharp.Cli business-license <image> --det det.onnx --rec rec.onnx --dict keys.txt [--cls cls.onnx] [--json out.json]`.
+
 **Where do the OCR models come from**
 
 OCR needs a det + a rec model, an optional cls model and a dictionary; plates reuse the same det/rec.
@@ -1625,6 +1681,7 @@ code; it is deliberately not bundled here so an optional feature does not drag i
 | `profile <model.onnx> --input in.f32 [--iters N] [--top N]` | Per-operator timing ranking |
 | `detect <model.onnx> <image> [--out marked.jpg]` | Preprocess + forward + decode, boxes in source pixels |
 | `ocr <image> --det det.onnx --rec rec.onnx --dict keys.txt [--cls cls.onnx] [--out marked.jpg]` | PaddleOCR: DB detection → orientation → CTC decode, text lines in source pixels (can draw a marked image) |
+| `business-license <image> --det det.onnx --rec rec.onnx --dict keys.txt [--cls cls.onnx]` | Business licence: OCR + layout extraction (name / credit code / address / scope…), `--out` marks OCR boxes, `--json` emits structured fields |
 | `plate <image> --det det.onnx --rec rec.onnx --dict keys.txt [--direct \| --crop x,y,w,h]` | Plate OCR: restricted charset + positional rules + plate shape validation; `--direct` = the input *is* one cropped plate (no detection) |
 | `face <yunet.onnx> <image> [--conf 0.6] [--iou 0.3] [--max-faces N] [--json out.json] [--out marked.jpg]` | YuNet face detection: box + 5 landmarks, coordinates in source pixels (can draw a marked image) |
 | `features <model.onnx> <wav> [--out feats.f32]` | fbank → LFR → CMVN (Paraformer `speech` input), params from the model metadata |

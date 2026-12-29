@@ -4,6 +4,7 @@ using System.Runtime.Intrinsics.X86;
 using System.Text;
 using System.Text.Json;
 using OnnxSharp.Core;
+using OnnxSharp.Ocr.BusinessLicense;
 using OnnxSharp.Ocr.PaddleOCR;
 using OnnxSharp.Onnx;
 using OnnxSharp.Ops;
@@ -38,6 +39,7 @@ return args[0].ToLowerInvariant() switch
     "features" => Features(args),
     "asr" => Asr(args),
     "ocr" => Ocr(args),
+    "business-license" or "bizlicense" => BusinessLicense(args),
     "plate" => Plate(args),
     "sam3" => Sam3(args),
     "gemmbench" => GemmBench(args),
@@ -78,6 +80,9 @@ static int Usage()
     Console.WriteLine("                                      # 输入已预处理好的 F32，跳过 letterbox");
     Console.WriteLine("  OnnxSharp.Cli ocr <image> --det det.onnx --rec rec.onnx --dict keys.txt [--out marked.jpg]");
     Console.WriteLine("                     [--cls cls.onnx] [--limit 960] [--box 0.6] [--unclip 1.6] [--json]");
+    Console.WriteLine("  OnnxSharp.Cli business-license <image> --det det.onnx --rec rec.onnx --dict keys.txt");
+    Console.WriteLine("                     [--cls cls.onnx] [--limit 1920] [--unclip 0.4] [--out marked.jpg] [--json]");
+    Console.WriteLine("                                      # 营业执照（新旧版式）：OCR → 抽取名称/代码/住所/经营范围等字段");
     Console.WriteLine("  OnnxSharp.Cli plate <image> --det det.onnx --rec rec.onnx --dict keys.txt [--beam 8]");
     Console.WriteLine("                     [--greedy] [--no-structure] [--loose] [--score 0.5]");
     Console.WriteLine("                     [--direct | --crop x,y,w,h] [--json]");
@@ -2254,6 +2259,151 @@ static int Ocr(string[] args)
     Console.WriteLine($"  result : {lines.Count} 行，{watch.Elapsed.TotalMilliseconds:F1} ms（limit {ocrOptions.DetLimitSide}）");
     foreach (OcrLine line in lines)
         Console.WriteLine("    " + line);
+    return 0;
+}
+
+// ---------------- 营业执照：OCR → 结构化字段 ----------------
+
+static int BusinessLicense(string[] args)
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("usage: business-license <image> --det det.onnx --rec rec.onnx --dict ppocr_keys.txt");
+        Console.Error.WriteLine("                     [--cls cls.onnx] [--limit 1920] [--unclip 0.4] [--box 0.6]");
+        Console.Error.WriteLine("                     [--rec-width 640] [--out marked.jpg] [--json out.json] [--no-cls]");
+        return 2;
+    }
+
+    string imagePath = args[1];
+    CliOptions options = ParseOptions(args, 2);
+
+    string? detPath = options.GetString("--det");
+    string? recPath = options.GetString("--rec");
+    string? dictPath = options.GetString("--dict");
+    string? clsPath = options.GetString("--cls");
+
+    if (detPath is null || recPath is null || dictPath is null)
+    {
+        Console.Error.WriteLine("business-license 需要 --det / --rec / --dict（PaddleOCR 的 det.onnx / rec.onnx / 字典）");
+        return 2;
+    }
+
+    if (!File.Exists(imagePath))
+    {
+        Console.Error.WriteLine($"image not found: {imagePath}");
+        return 2;
+    }
+
+    var licenseOptions = new BusinessLicenseOptions
+    {
+        Ocr = new PaddleOcrOptions
+        {
+            DetLimitSide = options.GetInt("--limit", 1920),
+            DetThreshold = options.GetFloat("--det-conf", 0.3f),
+            BoxThreshold = options.GetFloat("--box", 0.6f),
+            UnclipRatio = options.GetFloat("--unclip", 0.4f),
+            RecMaxWidth = options.GetInt("--rec-width", 640),
+            UseClassification = clsPath is not null && !options.Has("--no-cls"),
+        },
+    };
+
+    var loadWatch = System.Diagnostics.Stopwatch.StartNew();
+    PaddleOcrModel model = PaddleOcrModel.FromFiles(detPath, recPath, dictPath, clsPath);
+    var recognizer = new BusinessLicenseRecognizer(model, licenseOptions);
+    loadWatch.Stop();
+
+    using CliImage image = CliImage.Load(imagePath);
+
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    BusinessLicenseResult result = recognizer.Recognize(image.Pixels, image.Width, image.Height, OcrPixelFormat.Rgb24);
+    watch.Stop();
+
+    string? outPath = options.GetString("--out");
+    if (!string.IsNullOrEmpty(outPath))
+    {
+        SaveOcrLines(image, result.Lines, outPath);
+        Console.WriteLine($"  output : {Path.GetFullPath(outPath)}");
+    }
+
+    string? jsonPath = options.GetString("--json");
+    if (!string.IsNullOrEmpty(jsonPath))
+    {
+        using var stream = File.Create(jsonPath);
+        using var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+
+        json.WriteStartObject();
+        json.WriteString("image", Path.GetFileName(imagePath));
+        json.WriteNumber("width", image.Width);
+        json.WriteNumber("height", image.Height);
+        json.WriteString("model", model.ToString());
+        json.WriteNumber("elapsedMs", Math.Round(watch.Elapsed.TotalMilliseconds, 2));
+        json.WriteString("unifiedSocialCreditCode", result.UnifiedSocialCreditCode);
+        json.WriteString("registrationNumber", result.RegistrationNumber);
+        json.WriteString("name", result.Name);
+        json.WriteString("type", result.Type);
+        json.WriteString("legalRepresentative", result.LegalRepresentative);
+        json.WriteString("operator", result.Operator);
+        json.WriteString("investor", result.Investor);
+        json.WriteString("executivePartner", result.ExecutivePartner);
+        json.WriteString("compositionForm", result.CompositionForm);
+        json.WriteString("registeredCapital", result.RegisteredCapital);
+        json.WriteString("paidInCapital", result.PaidInCapital);
+        json.WriteString("establishmentDate", result.EstablishmentDate);
+        json.WriteString("registrationDate", result.RegistrationDate);
+        json.WriteString("businessTerm", result.BusinessTerm);
+        json.WriteString("address", result.Address);
+        json.WriteString("businessPremises", result.BusinessPremises);
+        json.WriteString("businessScope", result.BusinessScope);
+        json.WriteString("registrationAuthority", result.RegistrationAuthority);
+        json.WriteString("issueDate", result.IssueDate);
+        json.WriteString("copyType", result.CopyType);
+        json.WriteStartArray("lines");
+        foreach (OcrLine line in result.Lines)
+        {
+            json.WriteStartObject();
+            json.WriteString("text", line.Text);
+            json.WriteNumber("score", Math.Round(line.Score, 4));
+            json.WriteStartArray("box");
+            json.WriteNumberValue(Math.Round(line.X, 1));
+            json.WriteNumberValue(Math.Round(line.Y, 1));
+            json.WriteNumberValue(Math.Round(line.Width, 1));
+            json.WriteNumberValue(Math.Round(line.Height, 1));
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
+        json.WriteEndObject();
+        json.Flush();
+
+        Console.WriteLine($"{Path.GetFileName(imagePath)} {image.Width}x{image.Height}  ->  {Path.GetFullPath(jsonPath)}");
+        Console.WriteLine($"  fields : {watch.Elapsed.TotalMilliseconds:F1} ms，OCR {result.Lines.Count} 行");
+        return 0;
+    }
+
+    Console.WriteLine($"{Path.GetFileName(imagePath)} {image.Width}x{image.Height}");
+    Console.WriteLine($"  model  : {model}  (det {Path.GetFileName(detPath)}, rec {Path.GetFileName(recPath)})");
+    Console.WriteLine($"  load   : {loadWatch.ElapsedMilliseconds} ms（含 det/rec 导入 + 折叠）");
+    Console.WriteLine($"  result : {watch.Elapsed.TotalMilliseconds:F1} ms，OCR {result.Lines.Count} 行");
+    Console.WriteLine($"  统一社会信用代码 : {result.UnifiedSocialCreditCode ?? "-"}");
+    Console.WriteLine($"  注册号           : {result.RegistrationNumber ?? "-"}");
+    Console.WriteLine($"  名称             : {result.Name ?? "-"}");
+    Console.WriteLine($"  类型             : {result.Type ?? "-"}");
+    Console.WriteLine($"  法定代表人       : {result.LegalRepresentative ?? "-"}");
+    Console.WriteLine($"  经营者           : {result.Operator ?? "-"}");
+    Console.WriteLine($"  投资人           : {result.Investor ?? "-"}");
+    Console.WriteLine($"  执行事务合伙人   : {result.ExecutivePartner ?? "-"}");
+    Console.WriteLine($"  组成形式         : {result.CompositionForm ?? "-"}");
+    Console.WriteLine($"  注册资本         : {result.RegisteredCapital ?? "-"}");
+    Console.WriteLine($"  实收资本         : {result.PaidInCapital ?? "-"}");
+    Console.WriteLine($"  成立日期         : {result.EstablishmentDate ?? "-"}");
+    Console.WriteLine($"  注册日期         : {result.RegistrationDate ?? "-"}");
+    Console.WriteLine($"  营业期限         : {result.BusinessTerm ?? "-"}");
+    Console.WriteLine($"  住所             : {result.Address ?? "-"}");
+    Console.WriteLine($"  经营场所         : {result.BusinessPremises ?? "-"}");
+    Console.WriteLine($"  经营范围         : {result.BusinessScope ?? "-"}");
+    Console.WriteLine($"  登记机关         : {result.RegistrationAuthority ?? "-"}");
+    Console.WriteLine($"  发照日期         : {result.IssueDate ?? "-"}");
+    Console.WriteLine($"  正/副本          : {result.CopyType ?? "-"}");
     return 0;
 }
 

@@ -15,6 +15,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OnnxSharp\OnnxSharp.csproj" />
+    <!-- 营业执照端到端用例要解 PNG 测试图；图像解码只属于测试/CLI，不进产品库 -->
+    <PackageReference Include="Sevencat.ImageFacade" Version="0.9.0" />
+    <PackageReference Include="Sevencat.ImageFacade.SdcbSimdCodecsAio" Version="0.9.0" />
   </ItemGroup>
 
 </Project>

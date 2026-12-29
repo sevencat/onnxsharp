@@ -17,3 +17,4 @@ bench/results/dump-*/
 /.codebuddy
 /.tmp
 /bench/results
+/tmppic

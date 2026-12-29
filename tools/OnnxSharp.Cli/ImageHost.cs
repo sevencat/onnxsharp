@@ -35,22 +35,7 @@ internal static class ImageHost
         if (s_codecs)
             return;
         s_codecs = true;
-
-        ImageBackendBase.RegisterCodec(
-            ImageFormat.Jpeg,
-            JpegImageDecoder.Registration,
-            JpegImageEncoder.Registration,
-            request => new JpegEncodeOptions { Quality = Math.Clamp(request.Quality, 1, 100) });
-
-        ImageBackendBase.RegisterCodec(
-            ImageFormat.Png,
-            PngImageDecoder.Registration,
-            PngImageEncoder.Registration);
-
-        ImageBackendBase.RegisterCodec(
-            ImageFormat.Bmp,
-            BmpImageDecoder.Registration,
-            BmpImageEncoder.Registration);
+        
     }
 }
 
